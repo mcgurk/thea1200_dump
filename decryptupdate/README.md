@@ -26,7 +26,7 @@ theA1200-fw-upgrade-v1.0.3.rup   ──►  decryptupdate  ──►  /etc/manif
 | Update | Encrypted payload | Unsigned trailer | Payload files | Evidence |
 |---|---:|---:|---:|---|
 | v1.0.3 | 281,379,440 B | 12 B | 7 | Upstream: extraction and NAND comparison |
-| v1.0.5 | 676,672 B | 16 B | 4 | Independent test: RSA parameters, HMAC/RSA signature and extraction verified |
+| v1.0.5 | 676,672 B | 16 B | 4 | Generalized implementation: signature and extraction verified; files identical to prior extraction |
 
 The included public key also works with v1.0.5 (header version 1000005).
 The v1.0.5 update is a small partial update: its manifest lists only two
@@ -39,10 +39,14 @@ authenticated boundary to match the end of the entry table. Every manifest
 record must refer to an extracted file, and the self-record, size and
 existing hash checks are retained. Extra signed entries produce warnings.
 
-The independent real v1.0.5 test used equivalent fixed-16-byte trailer and
-partial-manifest corrections; the generalized implementation is covered by
-synthetic offline regression tests. Other firmware versions are not yet
-validated.
+The generalized implementation was tested against the real v1.0.5 update on
+Debian: version and signature verification passed, the 16-byte unsigned
+trailer was detected automatically, and all four files were extracted.
+A recursive comparison (`diff -qr --exclude=rup-keys.txt`) against the
+previous independent extraction using fixed-16-byte trailer and partial-manifest
+corrections reported no differences. All six offline regression tests also
+passed on the same host. The original v1.0.3 result is documented by upstream;
+a real v1.0.3 retest of the generalized implementation is still pending.
 
 ### Observed v1.0.5 contents
 
