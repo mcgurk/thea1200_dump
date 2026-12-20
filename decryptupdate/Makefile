@@ -7,9 +7,10 @@
 #                   updater binary (BIN=...).  Writes ./key.sexp
 #    make verify    decrypt + check both oracles (version + signature);
 #                   needs key.sexp and a .rup in this dir
-#    make extract   decrypt AND write the 7 payload files into $(OUT)/
+#    make extract   decrypt AND write the payload files into $(OUT)/
 #    make all       key + extract  (the full pipeline)
 #    make test      compare v1.0.3 against the unmounted NAND backup
+#    make test-offline  synthetic RUP compatibility tests (no NAND/firmware)
 #    make clean     remove generated files (key.sexp, $(OUT)/, *.sexp)
 #    make help      this text
 #
@@ -46,7 +47,7 @@ else
   KEYARG = $(KEY)
 endif
 
-.PHONY: help key verify extract all clean test
+.PHONY: help key verify extract all clean test test-offline
 
 help:
 	@sed -n '2,31p' Makefile | sed 's/^# \{0,1\}//'
@@ -103,6 +104,9 @@ $(KEY):
 
 test:
 	@$(PY) -B test_decryptupdate.py -v
+
+test-offline:
+	@$(PY) -B -m unittest -v test_rup_compat
 
 clean:
 	rm -rf "$(OUT)" "$(KEY)" *.sexp
