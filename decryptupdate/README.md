@@ -45,8 +45,12 @@ trailer was detected automatically, and all four files were extracted.
 A recursive comparison (`diff -qr --exclude=rup-keys.txt`) against the
 previous independent extraction using fixed-16-byte trailer and partial-manifest
 corrections reported no differences. All six offline regression tests also
-passed on the same host. The original v1.0.3 result is documented by upstream;
-a real v1.0.3 retest of the generalized implementation is still pending.
+passed on the same host. The original v1.0.3 result is documented by upstream. The v1.0.3 update
+was no longer available to the tester, so the generalized implementation has
+not been retested against that real firmware file. The 12-byte trailer and
+full-manifest case is covered by the offline regression tests; this is not a
+substitute for a real v1.0.3 integration test. The changes are published with
+verified v1.0.5 support rather than waiting for access to the older update.
 
 ### Observed v1.0.5 contents
 
