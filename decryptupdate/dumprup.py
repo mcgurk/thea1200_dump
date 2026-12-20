@@ -16,7 +16,7 @@ Full derivation: see ../../../RE-LEDGER.md Part 4 (L-035..L-043).
     +0x20  params_size  BE u32      (= 256)
     +0x24  params       256 B       RSA-encrypted key-material blob
     +0x124 payload      AES-256-CBC encrypted manifest+files
-    EOF-256  sig        256 B       RSA sig over HMAC-SHA256(payload[:-12])
+    EOF-256  sig        256 B       RSA sig over HMAC-SHA256(signed entries)
 
 Decryption (key material from the RSA public key embedded in the updater):
     1. em = params^e mod n            (RSA public-key "decrypt")
@@ -26,17 +26,19 @@ Decryption (key material from the RSA public key embedded in the updater):
           [48:80] HMAC-SHA256 key
           [80:84] version (LE u32) == header version        <-- oracle #1
     3. payload decrypted AES-256-CBC with (key, IV)
-    4. HMAC-SHA256(plaintext[:-12], hmac_key) == sig^e mod n -> PKCS#1 v1.5
+    4. HMAC-SHA256(plaintext up to the end of the entry table, hmac_key)
+       == sig^e mod n -> PKCS#1 v1.5
        type-1 wrap of DigestInfo(SHA256)+hash               <-- oracle #2
 
 Plaintext layout:
     +0x00  product      LE u32 (0x020020A1)
     +0x04  version      LE u32
-    +0x08  count        LE u32 (= 7)
+    +0x08  count        LE u32
     +0x0c  first entry offset (16)
     Each entry has five LE u32 fields followed by a NUL-terminated path
     padded to four bytes, file data and the indicated trailing padding.
-    The final 12 bytes are outside the HMAC.
+    A variable-length trailer follows the signed entry table (12 bytes in
+    v1.0.3, 16 bytes in v1.0.5).
 
 Usage:
     dumprup.py <file.rup> <key> [outdir] [options]
@@ -60,6 +62,7 @@ from extractkey import find_sexp_blob, parse_sexp_key
 MAGIC = 0x5ECD5ECD
 PRODUCT = 0x020020A1
 DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+MAX_TRAILER = 16  # one AES block; observed lengths are 12 and 16
 
 
 # ---------------------------------------------------------------- sexp / RSA
@@ -80,6 +83,27 @@ def pkcs1_v15_type2_unpad(em: bytes):
                 raise ValueError("PS too short")
             return em[offset:]
     raise ValueError("no separator")
+
+
+# ---------------------------------------------------------------- signature
+def verify_signature(plain, hmac_key, actual):
+    """Return the authenticated end offset, or reject the signature.
+
+    The known updates exclude different lengths of trailing data. Hash the
+    common prefix once and test only the last AES block's possible boundaries.
+    Compare the complete RSA encoded message, not just its hash suffix.
+    """
+    view = memoryview(plain)
+    base = max(0, len(view) - MAX_TRAILER)
+    prefix = hmac.new(hmac_key, view[:base], hashlib.sha256)
+    for end in range(base, len(view) + 1):
+        candidate = prefix.copy()
+        candidate.update(view[base:end])
+        body = DIGEST_INFO + candidate.digest()
+        expected = b'\x00\x01' + b'\xff' * (253 - len(body)) + b'\x00' + body
+        if hmac.compare_digest(actual, expected):
+            return end
+    raise ValueError("signature mismatch")
 
 
 # ---------------------------------------------------------------- decrypt
@@ -122,16 +146,16 @@ def decrypt_rup(rup: bytes, sexp: bytes, verbose=True):
     plain = cipher.decrypt(payload)
 
     # Check the entire RSA-2048 encoded message, including the exact padding.
-    digest = hmac.new(hmac_key, memoryview(plain)[:-12], hashlib.sha256).digest()
-    body = DIGEST_INFO + digest
-    expected = b'\x00\x01' + b'\xff' * (253 - len(body)) + b'\x00' + body
     actual = pow(int.from_bytes(sig, 'big'), e, n).to_bytes(256, 'big')
-    if not hmac.compare_digest(actual, expected):
-        raise ValueError("signature mismatch")
+    signed_end = verify_signature(plain, hmac_key, actual)
     if struct.unpack_from('<II', plain) != (PRODUCT, version):
         raise ValueError("plaintext header mismatch")
+    # Require the authenticated boundary to match the actual entry table.
+    # No unsigned trailer bytes may be exposed as file contents.
+    parse_entries(plain, signed_end=signed_end)
     if verbose:
         print("[+] Version and signature verified")
+        print(f"[+] Unsigned trailer: {len(plain) - signed_end} bytes")
 
     return plain, dict(aes_key=aes_key, iv=iv, hmac_key=hmac_key), (n, e)
 
@@ -147,10 +171,12 @@ def parse_manifest(text: bytes):
     return man
 
 
-def parse_entries(plain):
-    """Validate the complete table before writing any files."""
+def parse_entries(plain, signed_end=None):
+    """Validate the complete table; match the authenticated end when supplied."""
     view = memoryview(plain)
-    limit = len(view) - 12
+    limit = len(view) if signed_end is None else signed_end
+    if not 0 <= len(view) - limit <= MAX_TRAILER:
+        raise ValueError("invalid signed payload bounds")
     if limit < 16:
         raise ValueError("truncated payload")
     count, pos = struct.unpack_from('<II', view, 8)
@@ -175,7 +201,9 @@ def parse_entries(plain):
             raise ValueError(f"unsafe or duplicate path {path!r}")
         files[path] = view[start:end - padding]
         pos = end
-    if pos != limit or '/etc/manifest.dat' not in files:
+    if (signed_end is not None and pos != signed_end
+            or not 0 <= len(view) - pos <= MAX_TRAILER
+            or '/etc/manifest.dat' not in files):
         raise ValueError("incomplete entry table")
     return files
 
@@ -184,9 +212,15 @@ def check_manifest(files):
     name = '/etc/manifest.dat'
     manifest = bytes(files[name])
     records = parse_manifest(manifest)
-    if set(records) != set(files):
-        raise ValueError("manifest and entry paths differ")
-    for path, data in files.items():
+    # A partial update may carry extra signed files not listed in the manifest.
+    # Every manifest record must still correspond to an entry, and the
+    # manifest must describe itself.
+    if name not in records or not set(records).issubset(files):
+        raise ValueError("manifest references missing files or self-record")
+    for path in sorted(set(files) - set(records)):
+        print(f"warning: no manifest record for {path}", file=sys.stderr)
+    for path in records:
+        data = files[path]
         if path == name:
             # The final record describes the preceding manifest bytes.
             prefix, _, record = manifest.rstrip(b'\n').rpartition(b'\n')
