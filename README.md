@@ -6,6 +6,13 @@ Use the existing Allwinner U-Boot 2014.07 console to copy logical NAND to a sacr
 
 The tool only reads NAND. It uses the tested 8 MiB RAM buffer at `0x4007f800`. It does not change the boot environment, reset the board, or capture physical bootloader blocks, spare/OOB data or UDISK.
 
+## Offline firmware update extraction
+
+The [RUP decryptor](decryptupdate/README.md) can also verify and extract the
+official THEA1200 v1.0.5 partial update, in addition to v1.0.3. See the
+compatibility notes, extraction commands and offline regression tests in its
+documentation. No NAND dump is required when using the included public key.
+
 ## UART system Access
 
 Two users with passwords `root` & `emulator`
