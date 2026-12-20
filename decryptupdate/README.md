@@ -21,6 +21,57 @@ theA1200-fw-upgrade-v1.0.3.rup   ──►  decryptupdate  ──►  /etc/manif
 
 ---
 
+## Firmware compatibility
+
+| Update | Encrypted payload | Unsigned trailer | Payload files | Evidence |
+|---|---:|---:|---:|---|
+| v1.0.3 | 281,379,440 B | 12 B | 7 | Upstream: extraction and NAND comparison |
+| v1.0.5 | 676,672 B | 16 B | 4 | Independent test: RSA parameters, HMAC/RSA signature and extraction verified |
+
+The included public key also works with v1.0.5 (header version 1000005).
+The v1.0.5 update is a small partial update: its manifest lists only two
+of the four signed payload entries. The other two files are covered by
+the verified payload signature, but do not have individual manifest hashes.
+
+The updated decryptor checks the full RSA-encoded signature at candidate
+boundaries within the last AES block (0–16 bytes), then requires the
+authenticated boundary to match the end of the entry table. Every manifest
+record must refer to an extracted file, and the self-record, size and
+existing hash checks are retained. Extra signed entries produce warnings.
+
+The independent real v1.0.5 test used equivalent fixed-16-byte trailer and
+partial-manifest corrections; the generalized implementation is covered by
+synthetic offline regression tests. Other firmware versions are not yet
+validated.
+
+### Observed v1.0.5 contents
+
+| File | Size (bytes) | Manifest record |
+|---|---:|---|
+| `/etc/manifest.dat` | 200 | Yes |
+| `/bin/e2fsck` | 575,672 | No |
+| `/etc/init.d/S90e2fsck` | 443 | No |
+| `/usr/bin/manhattan` | 100,168 | Yes |
+
+No Amiberry executable is included in this partial update. No device,
+NAND dump, or additional key is required to extract this official file.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install pycryptodome
+python3 dumprup.py theA1200-fw-upgrade-v1.0.5.rup key.sexp --verify-only
+python3 dumprup.py theA1200-fw-upgrade-v1.0.5.rup key.sexp out-1.0.5
+```
+
+A successful run reports version and signature verification and a 16-byte
+unsigned trailer. Warnings about missing individual manifest records for
+`e2fsck` and `S90e2fsck` are expected. Extraction is offline; it does not
+install or modify firmware. No proprietary firmware binaries are distributed
+with these changes.
+
+---
+
 ## Quick start (Makefile)
 
 The Makefile is the primary interface. It looks for a **keyfile** (`key.sexp`)
@@ -35,7 +86,7 @@ make key  BIN=/path/to/manhattan  # ...or from an updater binary
 # 2. drop a .rup in this dir (or set RUP=...), then:
 make verify                       # verify signature and inspect entries
 make test                         # compare against the local unmounted NAND backup
-make extract                      # decrypt + write the 7 files into out/
+make extract                      # decrypt + write the payload files into out/
 make all                          # key + extract (full pipeline)
 ```
 
@@ -121,12 +172,15 @@ plaintext = AES-256-CBC-decrypt(payload, key, iv)
 
 ```
 body  = PKCS#1 v1.5 type-1 unpad(sig^e mod n)     -> DigestInfo + 32-byte hash
-hmac  = HMAC-SHA256(plaintext[:-12], hmac_key)    <- note: MINUS the 12-byte trailer
+hmac  = HMAC-SHA256(plaintext[:signed_end], hmac_key)  # exclude variable trailer
 assert body's hash == hmac
 ```
 
-The 12-byte trailer (`a9900258b0d3b2f8a5985c0c` in v1.0.3) sits at the very end of
+The trailer (`a9900258b0d3b2f8a5985c0c` in v1.0.3) sits at the end of
 the payload, is excluded from the HMAC, and carries no file data.
+Its observed length is 12 bytes in v1.0.3 and 16 bytes in v1.0.5.
+The verifier determines the authenticated boundary and checks that the
+entry table ends there; it does not skip signature validation.
 
 ## Plaintext layout
 
@@ -142,15 +196,17 @@ first entry offset (16). Each entry begins with five little-endian u32 fields.
 | Trailing padding | Number of bytes to skip at the end of this entry |
 
 Round the path length up to four bytes after the 20-byte header. File data
-starts there and ends before the trailing padding. The entries finish exactly
-12 bytes before the end of the plaintext.
+starts there and ends before the trailing padding. The entries finish at
+the authenticated boundary before the variable-length trailer.
 
 The final line of `/etc/manifest.dat` describes the preceding 486 bytes of
 the manifest. The complete file is **546 bytes**, including that line.
 Each record gives a 16-byte hash in hexadecimal and a little-endian size.
 The first 16 bytes of SHA-256 match five records, including the self-record.
 The reason for the other two mismatches is unknown. The extractor reports
-them as warnings and uses the signed entry boundaries for all seven files.
+them as warnings and uses the signed entry boundaries for all payload files.
+These observations concern v1.0.3; partial updates may omit manifest records
+for some signed entries, as observed in v1.0.5.
 
 ## Files
 
@@ -165,7 +221,7 @@ extracted from the v1.0.3 rootfs dump. Regenerate with `make key`.
 ### `dumprup.py`
 The decryptor. `dumprup.py <file.rup> <key> [outdir]`. `<key>` is either a raw sexp
 blob (from `extractkey.py`) or an updater binary (the blob is auto-located). Writes
-the 7 files under `outdir`, plus `rup-keys.txt` (key material) and, with
+the payload files under `outdir`, plus `rup-keys.txt` (key material) and, with
 `--keep-payload`, `payload-plain.bin`. Flags: `--verify-only`, `--no-extract`,
 `--keep-payload`. Version and signature checks run even under Python optimization.
 `--verify-only` checks the table and manifest without writing output.
@@ -208,6 +264,18 @@ manhattan, skyline, hudson, and a free-block residue at `0x20DA844`, a stale bui
 leftover; all carry the same key.)
 
 ---
+
+## Offline regression tests
+
+```bash
+make test-offline
+python3 -OB -m unittest -v test_rup_compat
+```
+
+These synthetic tests exercise both observed trailer lengths, full and
+partial manifests, malformed signatures and authenticated entry boundaries.
+They require only Python's standard library. The separate upstream
+integration tests below require the original firmware and NAND backup.
 
 ## Verification against the unmounted NAND backup
 
